@@ -8323,8 +8323,12 @@ function _offWD(y, mi){
 }
 async function _stockLoadSnap() {
   if (_STOCK_SNAP) return _STOCK_SNAP;
-  const { data } = await _supabase.from('dashboard_snapshots').select('data').eq('id', 1).single();
-  _STOCK_SNAP = (data && data.data) || {};
+  // On 스냅샷 전체 대신 Off가 쓰는 키만 (wd_progress·wk_meta·sku_detail·stock·inbound) — 응답 약 절반, DB 메모리 절약
+  const { data: p } = await _supabase.from('dashboard_snapshots')
+    .select('wd_progress:data->wd_progress, wk_meta:data->wk_meta, sku_detail:data->sku_detail, stock:data->stock, inbound:data->inbound')
+    .eq('id', 1).single();
+  _STOCK_SNAP = {};
+  if (p) Object.keys(p).forEach(k => { if (p[k] != null) _STOCK_SNAP[k] = p[k]; });
   return _STOCK_SNAP;
 }
 
