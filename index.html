@@ -6,8 +6,37 @@
 <title>🍺 On-Trade · Sales Dashboard</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script>
+/* 엑셀 라이브러리(SheetJS, 약 900KB)는 업로드·내보내기에만 필요 → 첫 화면을 막지 않게 나중에 불러온다 (2026-12-01)
+   · 화면이 다 뜬 뒤 여유 시간에 미리 불러옴 · 파일 선택 버튼을 누르는 순간에도 불러옴(파일 고르는 동안 준비됨)
+   · 코드에서 확실히 필요하면 await ensureXLSX() */
+window.ensureXLSX = (function () {
+  var p = null;
+  return function () {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    if (p) return p;
+    p = new Promise(function (res, rej) {
+      var s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+      s.onload = function () { res(window.XLSX); };
+      s.onerror = function () { p = null; rej(new Error('엑셀 라이브러리를 불러오지 못했습니다')); };
+      document.head.appendChild(s);
+    });
+    return p;
+  };
+})();
+(function () {
+  var pre = function () { window.ensureXLSX().catch(function () {}); };
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t && t.closest && (t.closest('input[type=file]') || t.closest('label') && t.closest('label').querySelector('input[type=file]'))) pre();
+  }, true);
+  document.addEventListener('change', function (e) { if (e.target && e.target.type === 'file') pre(); }, true);
+  document.addEventListener('dragenter', pre, { capture: true, once: true });
+  window.addEventListener('load', function () { setTimeout(function () { if (window.requestIdleCallback) requestIdleCallback(pre, { timeout: 3000 }); else pre(); }, 800); });
+})();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
 <script src="data_session.js?v=20261123"></script>
 <script src="off_ingest.js"></script>
 <script src="branch_weekly.js"></script>
