@@ -322,6 +322,18 @@ thead th { background: var(--primary); color: #fff; padding: 6px 8px; text-align
 #tbl-sku-hist-cmp tbody tr:nth-child(even) td:first-child { background: #f9fafb; }
 #tbl-sku-hist .td-brand:first-child,
 #tbl-sku-hist-cmp .td-brand:first-child { background: #f0f7f0; }
+/* SKU History 합계 행(전체·선택·검색) + SKU 체크박스 */
+#tbl-sku-hist tr.hist-total td, #tbl-sku-hist-cmp tr.hist-total td { font-weight:700; border-top:1px solid #f59e0b; }
+#tbl-sku-hist tr.hist-total td:not([style*="background"]), #tbl-sku-hist-cmp tr.hist-total td:not([style*="background"]) { background:#fef3c7 !important; }
+#tbl-sku-hist tr.hist-total.grand td:not([style*="background"]), #tbl-sku-hist-cmp tr.hist-total.grand td:not([style*="background"]) { background:#fde68a !important; }
+#tbl-sku-hist tr.hist-total td:first-child, #tbl-sku-hist-cmp tr.hist-total td:first-child { background:#fef3c7 !important; }
+#tbl-sku-hist tr.hist-total.grand td:first-child, #tbl-sku-hist-cmp tr.hist-total.grand td:first-child { background:#fde68a !important; }
+/* 브랜드 행(.td-brand !important 연녹색)에서도 25 TTL·26 TTL·26년 월 칸 본래 색 유지 — 26 TTL 흰 글씨가 안 보이던 문제 */
+#tbl-sku-hist td.td-brand[style*="#8fafd4"], #tbl-sku-hist-cmp td.td-brand[style*="#8fafd4"] { background:#8fafd4 !important; }
+#tbl-sku-hist td.td-brand[style*="#f0f4c3"], #tbl-sku-hist-cmp td.td-brand[style*="#f0f4c3"] { background:#e6eab5 !important; }
+#tbl-sku-hist td.td-brand[style*="#b8d0f8"], #tbl-sku-hist-cmp td.td-brand[style*="#b8d0f8"] { background:#a9c4f2 !important; }
+.hist-chk { margin:0 6px 0 0; vertical-align:middle; cursor:pointer; accent-color:#205527; }
+#tbl-sku-hist tr.hist-picked td:first-child, #tbl-sku-hist-cmp tr.hist-picked td:first-child { background:#e0f2fe !important; }
 /* ── 지점별 SKU 표: Brand/SKU 첫 컬럼 + 헤더 고정 ── */
 #tbl-ytdsku thead th { position: sticky; top: 0; z-index: 3; }
 #tbl-ytdsku thead tr:nth-child(2) th { top: 27px; }   /* 월별 2단 헤더의 2행 */
@@ -2158,7 +2170,15 @@ html.kn-motion .kn-reveal { opacity: 0; will-change: opacity, transform; }
         <button id="hist-unit-qty" class="month-btn" onclick="setHistUnit('qty')">QTY</button>
         <button id="hist-unit-hl"  class="month-btn off" onclick="setHistUnit('hl')">HL</button>
       </span>
+      <span style="margin-left:12px;"><label>SKU 검색</label>
+        <input id="hist-q" type="search" placeholder="예: Blade, 330, Keg (쉼표 = 또는)" oninput="_histSetQuery(this.value)"
+               style="width:230px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;">
+      </span>
+      <span id="hist-sel-info" style="margin-left:8px;font-size:12px;color:var(--text-muted);"></span>
+      <button type="button" class="month-btn" id="hist-sel-all" style="display:none;" onclick="_histSelectVisible()">검색 결과 모두 선택</button>
+      <button type="button" class="month-btn off" id="hist-sel-clear" style="display:none;" onclick="_histClearSel()">선택 해제</button>
     </div>
+    <div style="font-size:11.5px;color:var(--text-muted);margin:-4px 0 6px;">SKU 앞 체크박스로 여러 개를 골라 합계를 볼 수 있습니다 · 노란 줄 = 합계(QTY는 환산 박스 = HL ÷ 0.0792, 케그·병이 섞여도 합산)</div>
     <div class="table-wrap" style="max-height:60vh;overflow:auto"><table id="tbl-sku-hist"></table></div>
     <div class="filter-bar" style="margin-top:16px;margin-bottom:8px;">
       <span><label>Compare</label>
@@ -8783,6 +8803,102 @@ function setHistCmpMode(mode) {
   renderSkuHistCompare();
 }
 
+// ── SKU 검색·다중 선택·합계 (2026-12-01 요청: Blade 치면 블레이드 전체 + 합계, 전체 합계 행) ──
+let _histQuery = '';
+const _histSel = new Set();                    // 'brand::sku'
+const _histKey = (brand, sku) => brand + '::' + sku;
+function _histTerms() { return _histQuery.split(',').map(t => t.trim().toLowerCase()).filter(Boolean); }
+function _histMatch(brand, sku) {
+  const t = _histTerms(); if (!t.length) return true;
+  const hay = (brand + ' ' + sku).toLowerCase();
+  return t.some(x => hay.includes(x));
+}
+function _histSetQuery(v) { _histQuery = String(v || ''); renderSkuHistTable(); renderSkuHistCompare(); }
+function _histToggle(el) {
+  const k = el.getAttribute('data-k');
+  if (el.checked) _histSel.add(k); else _histSel.delete(k);
+  renderSkuHistTable(); renderSkuHistCompare();
+}
+function _histSelectVisible() {
+  const data = DASHBOARD_DATA.sku_detail[document.getElementById('hist-section').value] || [];
+  data.forEach(b => (b.skus || []).forEach(sk => { if (_histMatch(b.brand, sk.sku)) _histSel.add(_histKey(b.brand, sk.sku)); }));
+  renderSkuHistTable(); renderSkuHistCompare();
+}
+function _histClearSel() { _histSel.clear(); renderSkuHistTable(); renderSkuHistCompare(); }
+// 여러 행 합계 → 표의 브랜드 행과 같은 모양(환산 박스, 계수 0.0792)의 가상 데이터
+//  isSku=true: SKU 행(실제 박스·keg)을 HL로 바꿔 더한 뒤 환산 박스로 / false: 브랜드 행(이미 환산 박스) 그대로 합
+function _histSumData(list, isSku) {
+  const z = () => Array(12).fill(null);
+  const a25 = z(), a26 = z(); let mtd = null;
+  const add = (arr, m, v) => { if (v == null) return; arr[m] = (arr[m] || 0) + v; };
+  // 고른 SKU가 모두 같은 규격(HL 계수 동일)이면 실제 수량(keg·박스) 그대로 합산
+  const hfs = isSku ? [...new Set(list.map(d => d.hl_factor != null ? d.hl_factor : 0.0792))] : [];
+  const same = isSku && hfs.length === 1;
+  list.forEach(d => {
+    const k = (isSku && !same) ? (d.hl_factor != null ? d.hl_factor : 0.0792) / 0.0792 : 1;
+    for (let m = 0; m < 12; m++) {
+      const v25 = (d.act_2025_monthly || [])[m], v26 = (d.act_monthly || [])[m];
+      add(a25, m, v25 != null ? v25 * k : null);
+      add(a26, m, v26 != null ? v26 * k : null);
+    }
+    if (d.mtd != null) mtd = (mtd || 0) + d.mtd * k;
+  });
+  return same ? { act_2025_monthly: a25, act_monthly: a26, mtd, hl_factor: hfs[0], _sameUnit: true }
+              : { act_2025_monthly: a25, act_monthly: a26, mtd };
+}
+// 합계 행 목록: [전체 합계, 선택 합계 또는 검색 결과 합계]
+function _histTotalRows(data) {
+  const rows = [];
+  const brandName = ({ 'On Trade Total': 'On Trade', Seoul: 'Seoul', BuSan: 'BuSan', 'DaeGu&JeJu': 'DaeGu&JeJu', DaeJeon: 'DaeJeon', GwangJu: 'GwangJu' })[document.getElementById('hist-section').value] || '';
+  rows.push({ d: _histSumData(data.map(b => b.data), false), label: `전체 합계 (${brandName}, 브랜드 ${data.length}개)`, grand: true });
+  const all = [];
+  data.forEach(b => (b.skus || []).forEach(sk => all.push({ brand: b.brand, sku: sk.sku, d: sk.data })));
+  const picked = all.filter(x => _histSel.has(_histKey(x.brand, x.sku)));
+  if (picked.length) rows.push({ d: _histSumData(picked.map(x => x.d), true), label: `선택 합계 (SKU ${picked.length}개)` });
+  else if (_histTerms().length) {
+    const hit = all.filter(x => _histMatch(x.brand, x.sku));
+    rows.push({ d: _histSumData(hit.map(x => x.d), true), label: `검색 결과 합계 '${_histQuery.trim()}' (SKU ${hit.length}개)` });
+  }
+  // 선택 상태 표시
+  const info = document.getElementById('hist-sel-info');
+  if (info) info.textContent = picked.length ? `선택 ${picked.length}개` : '';
+  const sa = document.getElementById('hist-sel-all'), sc = document.getElementById('hist-sel-clear');
+  if (sa) sa.style.display = _histTerms().length ? '' : 'none';
+  if (sc) sc.style.display = picked.length ? '' : 'none';
+  return rows;
+}
+const _histEsc = v => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+// 행 HTML의 이름 칸/줄 모양 바꾸기 (합계 행 · SKU 체크박스)
+function _histDecorate(rowHtml, opt) {
+  // 합계 행: td-brand(!important 연녹색)를 빼야 25·26 TTL 칸 본래 색(흰 글씨)이 보인다
+  if (opt.total) return rowHtml.replace('<tr>', `<tr class="hist-total${opt.grand ? ' grand' : ''}">`).replace(/ class="td-brand"/g, '');
+  if (opt.key) {
+    const on = _histSel.has(opt.key);
+    return rowHtml
+      .replace('<tr>', on ? '<tr class="hist-picked">' : '<tr>')
+      .replace('&nbsp;&nbsp;<span', `&nbsp;&nbsp;<input type="checkbox" class="hist-chk" data-k="${_histEsc(opt.key)}"${on ? ' checked' : ''} onchange="_histToggle(this)"><span`);
+  }
+  return rowHtml;
+}
+// 브랜드·SKU 본문 (검색 중이면 맞는 SKU만, 브랜드 행은 검색이 없을 때만 — 브랜드 합계가 걸러진 SKU 합과 달라 헷갈리지 않게)
+function _histBody(data, buildRow) {
+  const q = _histTerms().length > 0;
+  let html = '';
+  data.forEach(brand => {
+    const skus = (brand.skus || []).filter(sk => _histMatch(brand.brand, sk.sku));
+    if (q && !skus.length) return;
+    html += '<tbody>';
+    if (!q) html += buildRow(brand.data, brand.brand, true);
+    skus.forEach(sk => { html += _histDecorate(buildRow(sk.data, sk.sku, false), { key: _histKey(brand.brand, sk.sku) }); });
+    html += '</tbody>';
+  });
+  return html;
+}
+function _histTotalsHtml(data, buildRow) {
+  // 같은 규격 합계는 SKU 행처럼(계수 = 그 규격) 그려 QTY = 실제 수량, 그 외는 브랜드 행처럼(환산 박스)
+  return '<tbody>' + _histTotalRows(data).map(t => _histDecorate(buildRow(t.d, t.label + (t.d._sameUnit ? ' · 실제 수량' : t.grand ? '' : ' · 환산 박스'), !t.d._sameUnit), { total: true, grand: t.grand })).join('') + '</tbody>';
+}
+
 function renderSkuHistTable() {
   const sec  = document.getElementById('hist-section').value;
   const data = DASHBOARD_DATA.sku_detail[sec] || [];
@@ -8856,14 +8972,8 @@ function renderSkuHistTable() {
     return `<tr>${nameCell}${sumCells}${cells}</tr>`;
   }
 
-  data.forEach(brand => {
-    html += `<tbody>`;
-    html += buildHistRow(brand.data, brand.brand, true);
-    brand.skus.forEach(sku => {
-      html += buildHistRow(sku.data, sku.sku, false);
-    });
-    html += `</tbody>`;
-  });
+  html += _histTotalsHtml(data, buildHistRow);
+  html += _histBody(data, buildHistRow);
 
   document.getElementById('tbl-sku-hist').innerHTML = html;
 }
@@ -8947,12 +9057,8 @@ function renderSkuHistCompare() {
       return `<tr>${nameCell}${cells}</tr>`;
     }
 
-    data.forEach(brand => {
-      html += '<tbody>';
-      html += buildMonthlyRow(brand.data, brand.brand, true);
-      brand.skus.forEach(sku => { html += buildMonthlyRow(sku.data, sku.sku, false); });
-      html += '</tbody>';
-    });
+    html += _histTotalsHtml(data, buildMonthlyRow);
+    html += _histBody(data, buildMonthlyRow);
 
   } else {
     // Total view
@@ -8998,12 +9104,8 @@ function renderSkuHistCompare() {
       </tr>`;
     }
 
-    data.forEach(brand => {
-      html += '<tbody>';
-      html += buildTotalRow(brand.data, brand.brand, true);
-      brand.skus.forEach(sku => { html += buildTotalRow(sku.data, sku.sku, false); });
-      html += '</tbody>';
-    });
+    html += _histTotalsHtml(data, buildTotalRow);
+    html += _histBody(data, buildTotalRow);
   }
 
   document.getElementById('tbl-sku-hist-cmp').innerHTML = html;
