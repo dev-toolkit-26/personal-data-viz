@@ -6470,14 +6470,15 @@ function _minImgToDisplay(html) {
 // 표시형 DOM → 저장형 HTML
 function _minImgToStored(el) {
   if (!el.querySelector('img[data-minimg]')) return el.innerHTML;
-  const c = el.cloneNode(true);
-  c.querySelectorAll('img[data-minimg]').forEach(img => {
+  const t = document.createElement('template');   // template 안은 비활성 — minimg: 주소를 넣어도 브라우저가 불러오지 않음
+  t.innerHTML = el.innerHTML;
+  t.content.querySelectorAll('img[data-minimg]').forEach(img => {
     img.setAttribute('src', 'minimg:' + img.getAttribute('data-minimg'));
     img.removeAttribute('data-minimg');
     img.classList.remove('min-img-loading');
     if (!img.getAttribute('class')) img.removeAttribute('class');
   });
-  return c.innerHTML;
+  return t.innerHTML;
 }
 // 화면에 보일 때 묶어서 불러오기
 let _minImgQueue = new Set(), _minImgTimer = null, _minImgObserver = null;

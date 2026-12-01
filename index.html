@@ -226,6 +226,7 @@ body { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; background: var(
 
 /* ── Minutes: 카드 내부 이미지 + 클릭 시 크기 조정 툴바 ── */
 .min-card-body img { max-width:100%; height:auto; display:inline-block; vertical-align:top; border-radius:6px; cursor:pointer; transition:outline .12s; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+img.min-img-loading { min-width:120px; min-height:80px; background:#f3f4f6; }
 .min-card-body img.min-img-selected { outline:2px solid #205527; outline-offset:2px; }
 .min-card-body figure { margin:12px 0; }
 .min-card-body figure img { width:100%; }
@@ -9902,9 +9903,85 @@ async function minutesBrowse(catKey) {
         <span class="min-browse-card-date">${_esc(c.date)}</span>
         <button class="min-browse-card-open" onclick="minutesSelect(${c.entryId})">월 열기 →</button>
       </div>
-      <div class="min-browse-card-body">${typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(c.content) : c.content}</div>
+      <div class="min-browse-card-body">${typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(_minImgToDisplay(c.content)) : _minImgToDisplay(c.content)}</div>
     </div>
   `).join('');
+  _minImgHydrate(wrapEl);
+}
+
+/* ---- 회의록 이미지 분리 저장 (2026-12-01, Off와 같은 방식) ----
+   이미지 원본(base64)은 meeting_minutes_images 테이블에, 카드 본문에는 src="minimg:<id>"만 저장한다.
+   · 표시: minimg:<id> → 자리표시 이미지 + data-minimg, 화면에 보일 때 4장씩 불러옴(지연 로드)
+   · 수집(_minutesCollectCards): data-minimg 이미지는 다시 minimg:<id>로
+   · 저장(minutesSave): 새로 붙여넣은 이미지(data: URL)를 먼저 올리고 data-minimg를 달아 둔 뒤 수집 */
+const _MIN_IMG_TABLE = 'meeting_minutes_images';
+const _MIN_IMG_BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const _MIN_IMG_CACHE = new Map();      // id → data URL
+function _minImgToDisplay(html) {
+  return String(html || '').replace(/src="minimg:(\d+)"/g, (m, id) =>
+    `src="${_MIN_IMG_CACHE.get(id) || _MIN_IMG_BLANK}" data-minimg="${id}"${_MIN_IMG_CACHE.has(id) ? '' : ' class="min-img-loading"'}`);
+}
+function _minImgToStored(el) {
+  if (!el.querySelector('img[data-minimg]')) return el.innerHTML;
+  const t = document.createElement('template');   // template 안은 비활성 — minimg: 주소를 넣어도 브라우저가 불러오지 않음
+  t.innerHTML = el.innerHTML;
+  t.content.querySelectorAll('img[data-minimg]').forEach(img => {
+    img.setAttribute('src', 'minimg:' + img.getAttribute('data-minimg'));
+    img.removeAttribute('data-minimg');
+    img.classList.remove('min-img-loading', 'min-img-selected');
+    if (!img.getAttribute('class')) img.removeAttribute('class');
+  });
+  return t.innerHTML;
+}
+let _minImgQueue = new Set(), _minImgTimer = null, _minImgObserver = null;
+function _minImgApply(id, url) {
+  document.querySelectorAll(`img[data-minimg="${id}"]`).forEach(img => { img.src = url; img.classList.remove('min-img-loading'); });
+}
+async function _minImgFlush() {
+  _minImgTimer = null;
+  const ids = [..._minImgQueue].filter(id => !_MIN_IMG_CACHE.has(id)); _minImgQueue = new Set();
+  for (let i = 0; i < ids.length; i += 4) {
+    const part = ids.slice(i, i + 4);
+    const { data, error } = await _supabase.from(_MIN_IMG_TABLE).select('id, data').in('id', part.map(Number));
+    if (error) { console.warn('[minutes] 이미지 로드 실패', error.message); continue; }
+    (data || []).forEach(r => { _MIN_IMG_CACHE.set(String(r.id), r.data); _minImgApply(String(r.id), r.data); });
+  }
+}
+function _minImgHydrate(root) {
+  if (!root) return;
+  const imgs = root.querySelectorAll('img[data-minimg]');
+  if (!imgs.length) return;
+  if (!_minImgObserver && 'IntersectionObserver' in window) {
+    _minImgObserver = new IntersectionObserver(entries => {
+      entries.forEach(e => {
+        if (!e.isIntersecting) return;
+        _minImgObserver.unobserve(e.target);
+        const id = e.target.getAttribute('data-minimg');
+        if (_MIN_IMG_CACHE.has(id)) { _minImgApply(id, _MIN_IMG_CACHE.get(id)); return; }
+        _minImgQueue.add(id);
+        if (!_minImgTimer) _minImgTimer = setTimeout(_minImgFlush, 60);
+      });
+    }, { rootMargin: '400px 0px' });
+  }
+  imgs.forEach(img => {
+    const id = img.getAttribute('data-minimg');
+    if (_MIN_IMG_CACHE.has(id)) { img.src = _MIN_IMG_CACHE.get(id); img.classList.remove('min-img-loading'); return; }
+    if (_minImgObserver) _minImgObserver.observe(img);
+    else { _minImgQueue.add(id); if (!_minImgTimer) _minImgTimer = setTimeout(_minImgFlush, 60); }
+  });
+}
+async function _minImgUploadPending(minutesId) {
+  const imgs = Array.from(document.querySelectorAll('#min-cards .min-card-body img'))
+    .filter(img => !img.hasAttribute('data-minimg') && /^data:image\//.test(img.getAttribute('src') || ''));
+  if (!imgs.length) return 0;
+  const uniq = [...new Set(imgs.map(img => img.getAttribute('src')))];
+  const rows = uniq.map(u => ({ minutes_id: minutesId || null, mime: (u.match(/^data:([^;]+)/) || [])[1] || null, data: u }));
+  const { data, error } = await _supabase.from(_MIN_IMG_TABLE).insert(rows).select('id');
+  if (error) throw new Error('이미지 저장 실패: ' + error.message);
+  if (!data || data.length !== uniq.length) throw new Error('이미지 저장 실패: 응답 개수 불일치');
+  const idOf = new Map(uniq.map((u, i) => [u, String(data[i].id)]));
+  imgs.forEach(img => { const u = img.getAttribute('src'), id = idOf.get(u); img.setAttribute('data-minimg', id); _MIN_IMG_CACHE.set(id, u); });
+  return uniq.length;
 }
 
 /* ---- 카드식 에디터 ---- */
@@ -9978,7 +10055,8 @@ function _minCreateCardEl(card) {
   body.className = 'min-card-body';
   body.contentEditable = isAuto ? 'false' : 'true';
   body.setAttribute('data-placeholder', '내용을 입력하세요...');
-  body.innerHTML = (typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(content || '') : (content || ''));
+  const _disp = _minImgToDisplay(content || '');
+  body.innerHTML = (typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(_disp) : _disp);
   body.addEventListener('focus', () => { _minActiveEditor = body; });
   body.addEventListener('mouseup', minToolbarSync);
   body.addEventListener('keyup', minToolbarSync);
@@ -10003,6 +10081,7 @@ function minutesRenderCards(cards) {
     wrap.appendChild(_minCreateCardEl(c));
   });
   _minActiveEditor = wrap.querySelector('.min-card-body[contenteditable="true"]') || wrap.querySelector('.min-card-body');
+  _minImgHydrate(wrap);
   _minWeeklySyncBar();
 }
 
@@ -10029,11 +10108,11 @@ function _minutesCollectCards() {
       id,
       subtitle: (el.querySelector('.min-card-subtitle').value || '').trim(),
       category: (el.querySelector('.min-card-catsel').value || '').trim(),
-      content:  el.querySelector('.min-card-body').innerHTML,
+      content:  _minImgToStored(el.querySelector('.min-card-body')),
     };
     const meta = el.dataset.auto === '1' ? _minAutoMeta[id] : null;   // 자동 카드: 숫자 데이터·마감 여부 보존
     return meta ? Object.assign(c, meta) : c;
-  }).filter(c => c.auto || c.subtitle || c.category || (c.content && c.content.replace(/<[^>]*>/g, '').trim()));
+  }).filter(c => c.auto || c.subtitle || c.category || (c.content && (/<img/i.test(c.content) || c.content.replace(/<[^>]*>/g, '').trim())));
 }
 
 function minutesRenderActions() {
@@ -10634,6 +10713,9 @@ async function minutesSave() {
   if (!month) { statusEl.textContent = '월을 선택하세요.'; statusEl.style.color = '#e53e3e'; return; }
   const week = document.getElementById('min-week-sel').value;
   statusEl.textContent = '저장 중...'; statusEl.style.color = 'var(--text-muted)';
+  // 새로 붙여넣은 이미지 → 이미지 테이블 (본문엔 번호만)
+  try { await _minImgUploadPending(_minutesCurrentId); }
+  catch (e) { statusEl.textContent = '저장 실패: ' + e.message + ' (작성 내용은 화면에 그대로 있습니다)'; statusEl.style.color = '#e53e3e'; return; }
   const payload = {
     token:        sessionStorage.getItem('auth_token'),
     id:           _minutesCurrentId || undefined,
