@@ -64,7 +64,7 @@
     stockImpactQ: -0.05,                       // (전월 재고 없을 때) 월초 재고 초과분이 RoFo 달성률을 5%p 넘게 깎으면 질문
     stockMinDays: 3,                           // 위클리 재고 기준 = 운영 최소 재고 3일분. 넘는 재고는 전부 이번 달 출고를 줄이는 양 (Stock & Cover 탭 7/14일 기준과 별개)
     stockRiseQDays: 1,                         // 월초 재고가 전월보다 1일분 이상 늘면 질문 (전월 밀어넣기 → 이번 달 출고 감소)
-    maxQuestions: 3,
+    maxQuestions: 2,                           // 간결 카드: 확인할 점 최대 2개 (2026-12-05)
   };
 
   const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
@@ -344,7 +344,7 @@
       const r = recentWeekly(op, b.groups, def.match, ctx.year);
       const x = monthView({ fcst: hit.reduce((s, h) => s + h.fcst, 0), mtd: hit.reduce((s, h) => s + h.mtd, 0), recent: r ? r.v : null,
         remainWd: ctx.remainWd, ...ctx.patOf(b.groups), csf: hit[0].hf });
-      return Object.assign(x, { id, label: def.label, unit: def.unit || 'cs', skus: hit.map(h => h.sku) });
+      return Object.assign(x, { id, label: def.label, unit: def.unit || 'cs', skus: hit.map(h => h.sku), wow: hit.reduce((t, h) => t + (h.d || 0), 0) });
     }).filter(Boolean);
 
     const C = {
@@ -541,158 +541,137 @@
   const NOTE = t => `<div style="font-size:11px;color:#9ca3af;margin-top:2px;">${t}</div>`;
   const trendText = tr => tr && tr.series && tr.series.length ? tr.series.map(s => f0(s.hl)).join(' → ') : null;
 
-  // 상단 신호 줄: 진도 · 마감 전망 · FCST 추이
-  function headLine(A, C) {
-    const parts = [];
-    if (A.progress != null) parts.push(`<span>진도 ${pill(A.sigProgress, pp(A.progressGap))} <span style="color:#6b7280;">평소 이맘때 ${pct(A.baseline)} · 지금 ${pct(A.progress)}</span></span>`);
-    if (A.expClose != null && A.fcst != null) parts.push(`<span>마감 전망 ${pill(A.sigClose, pct(A.vsFcst))} <span style="color:#6b7280;">${A.expSrc === 'pattern' ? '평소 발주패턴대로면' : '지금 속도면'} ${f0(A.expClose)} HL${A.expRange ? ' (범위 ' + f0(A.expRange.lo) + '~' + f0(A.expRange.hi) + ')' : ''} · FCST ${A.short >= 0 ? '초과' : '부족'} ${f1(Math.abs(A.short))} HL (${f0(Math.abs(A.short) / A.csf)} c/s)</span></span>`);
-    if (C && C.trend && C.trend.down2) parts.push(`<span>${pill(SIG.bad, 'FCST 2주 연속 하향')} <span style="color:#6b7280;">${trendText(C.trend)}</span></span>`);
-    return `<div style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;margin-bottom:4px;">${parts.join('')}</div>`;
+  // ════════ 간결 카드 (2026-12-05 요청: 회의가 길어져 한 흐름으로) ════════
+  //  순서: ① 타겟 → ② 전주 → ③ 진행률 → ④ 재고 → ⑤ 임팩트 → ⑥ 주요 SKU → 확인할 점
+  //  한 단계 = 한 줄. 표는 SKU(지점 카드)·지점별(TTL 카드) 하나만.
+  const ROW = (n, title, body) => `<div style="display:flex;gap:10px;align-items:baseline;padding:6px 0;border-bottom:1px solid #f3f4f6;font-size:12.5px;line-height:1.65;">`
+    + `<span style="flex:0 0 78px;font-weight:700;color:#205527;white-space:nowrap;">${n} ${title}</span><span style="flex:1;min-width:0;">${body}</span></div>`;
+  const MUT = t => `<span style="color:#6b7280;">${t}</span>`;
+  const csTxt = (hl, csf, unit) => f0(Math.abs(hl) / (csf || RULE.csStd)) + (unit === 'keg' ? ' keg' : ' c/s');
+  const signHl = (hl, csf) => hl == null ? '—' : `<b style="color:${hl >= 0 ? '#15803d' : '#b91c1c'};">${hl >= 0 ? '+' : '−'}${f1(Math.abs(hl))} HL</b> ${MUT('(' + (hl >= 0 ? '+' : '−') + csTxt(hl, csf) + ')')}`;
+  const impTxt = g => g ? (g.impact >= 0 ? '+' : '−') + Math.abs(Math.round(g.impact * 100)) + '%p' : '—';
+  const impSig = g => !g ? null : g.impact < RULE.stockImpactQ ? SIG.bad : g.impact < 0 ? SIG.warn : SIG.ok;
+  const speedTxt = v => v != null ? (v >= 0 ? '+' : '−') + Math.abs(Math.round(v * 100)) + '%' : '—';
+
+  // ① 타겟: 이번 달 FCST vs RoFo·AP
+  function rTarget(A) {
+    if (A.fcst == null) return ROW('①', '타겟', `<span style="color:#b91c1c;">FCST 미제출</span> ${MUT('RoFo ' + f1(A.rofo) + ' HL · AP ' + f1(A.ap) + ' HL')}`);
+    return ROW('①', '타겟', `FCST <b>${f1(A.fcst)} HL</b> ${MUT('(' + csTxt(A.fcst, A.csf) + ')')} → RoFo ${pill(achSig(A.fcstVsRofo), pct(A.fcstVsRofo))} ${MUT(f1(A.rofo) + ' HL')} · AP ${pill(achSig(A.fcstVsAp), pct(A.fcstVsAp))} ${MUT(f1(A.ap) + ' HL')}`);
   }
-  // 목표 대비 표: FCST·RoFo·AP × (목표, FCST 달성률, 마감 전망 달성률, 전망 − 목표)
-  function targetTable(A, title) {
-    const row = (name, goal, fAch, eAch) => `<tr><td ${TDL}><b>${name}</b></td><td ${TD}>${hc(goal, A.csf)}</td>`
-      + `<td ${TD}>${fAch === 'self' ? '<span style="color:#9ca3af;">기준</span>' : pill(achSig(fAch), pct(fAch))}</td><td ${TD}>${pill(achSig(eAch), pct(eAch))}</td>`
-      + `<td ${TD}>${goal != null && A.expClose != null ? hc(A.expClose - goal, A.csf, null, true) : '—'}</td></tr>`;
-    return H(title || 'A. 목표 대비 (HL · c/s)') + TABLE(
-      `<th ${THL}>기준</th><th ${TH}>목표</th><th ${TH}>FCST 달성률</th><th ${TH}>마감 전망 달성률</th><th ${TH}>전망 − 목표</th>`,
-      row('FCST', A.fcst, 'self', A.vsFcst) + row('RoFo', A.rofo, A.fcstVsRofo, A.expVsRofo) + row('AP', A.ap, A.fcstVsAp, A.expVsAp))
-      + NOTE(`FCST 달성률 = 이번 주 제출 FCST ÷ 목표 · 마감 전망 = ${A.expSrc === 'pattern' ? `MTD ${f1(A.mtd)} HL ÷ 평소 이맘때 누적 비중 ${pct(A.baseline)} (지점 발주패턴, 완료월 ${A.patN}개 평균 — 월초 몰림·월말 감소 반영)` : `MTD ${f1(A.mtd)} HL + 최근 2주 일평균 × 남은 ${A.remainWd}영업일`} · c/s = 환산(330ml×24)`);
+  // ② 전주: FCST 변화 + 많이 바뀐 SKU
+  function rWeek(C) {
+    if (!C) return '';
+    let body = C.change != null
+      ? `FCST ${f1(C.lastWeek)} → ${f1(C.thisWeek)} HL ${signHl(C.change, RULE.csStd)}${C.changePct != null ? ' ' + MUT((C.changePct >= 0 ? '+' : '') + (C.changePct * 100).toFixed(1) + '%') : ''}`
+      : MUT('이번 달 첫 제출 — 비교 없음');
+    if (C.topSku && C.topSku.length) body += `<br>${MUT('많이 바뀐 SKU:')} ` + C.topSku.map(t => `${esc(t.sku)} <b style="color:${t.d >= 0 ? '#15803d' : '#b91c1c'};">${t.d >= 0 ? '+' : '−'}${f0(Math.abs(t.d) / t.csf)}${/Keg|Blade/i.test(t.sku) ? ' keg' : ' c/s'}</b>`).join(' · ');
+    if (C.trend && C.trend.down2) body += ` ${pill(SIG.bad, '2주 연속 하향')}`;
+    return ROW('②', '전주 대비', body);
   }
-  function paceTable(A) {
-    return H('진도 · 남은 필요량') + TABLE(
-      `<th ${TH}>MTD</th><th ${TH}>평소 이맘때</th><th ${TH}>지금 진도</th><th ${TH}>남은 영업일</th><th ${TH}>남은 필요</th><th ${TH}>주당 필요</th><th ${TH}>최근 주당</th><th ${TH}>연간 착지</th>`,
-      `<tr><td ${TD}>${hc(A.mtd, A.csf)}</td><td ${TD}>${pct(A.baseline)}</td><td ${TD}>${pill(A.sigProgress, pct(A.progress))}</td><td ${TD}>${A.remainWd}일</td>`
-      + `<td ${TD}>${hc(A.need, A.csf)}</td><td ${TD}><b>${hc(A.needWeekly, A.csf)}</b></td><td ${TD}>${hc(A.recentWeekly, A.csf)}</td><td ${TD}>${f0(A.landing)}</td></tr>`)
-      + NOTE('평소 이맘때 = 이 지점 완료월들의 발주패턴(1~7일·8~14일… 구간의 영업일당 발주 강도 평균)을 이번 달 영업일 배치에 적용한 DSR 기준일까지의 누적 비중 · 최근 주당 = 최근 2주(10영업일) 실적 · 연간 착지 = 마감월 실적 + 당월 + 이후 월 RoFo');
+  // ③ 진행률: MTD ÷ FCST vs 평소 이맘때 + 마감 전망
+  function rProgress(A) {
+    if (A.mtd == null) return ROW('③', '진행률', MUT('실적 없음'));
+    const prog = A.fcst != null ? `MTD <b>${f1(A.mtd)} HL</b> = FCST의 ${pill(A.sigProgress, pct(A.progress))} ${MUT('평소 이맘때 ' + pct(A.baseline) + ' (' + pp(A.progressGap) + ')')}` : `MTD <b>${f1(A.mtd)} HL</b>`;
+    const close = (A.expClose != null && A.fcst != null)
+      ? `<br>마감 전망 <b>${f0(A.expClose)} HL</b> = FCST ${pill(A.sigClose, pct(A.vsFcst))} ${MUT((A.short >= 0 ? '초과 ' : '부족 ') + f1(Math.abs(A.short)) + ' HL (' + csTxt(A.short, A.csf) + ')')}${A.rofo != null ? ' · RoFo ' + pill(achSig(A.expVsRofo), pct(A.expVsRofo)) : ''}`
+      : '';
+    return ROW('③', '진행률', prog + close);
   }
-  function skuTable(B, isAlsm) {
+  // ④ 재고: 월초 도매장 재고 (일수·전월 대비)
+  function rStock(ST, mLabel) {
+    if (!ST) return ROW('④', '재고', MUT((mLabel || '') + '월초 재고 미입력'));
+    const g = ST.rofo || ST.fcst;
+    return ROW('④', '재고', `${mLabel || ''}월초 도매장 재고 <b>${f1(ST.hl)} HL</b> ${MUT('(' + f0(ST.hl / RULE.csStd) + ' c/s)')}`
+      + (g ? ` = ${ST.rofo ? 'RoFo' : 'FCST'} <b>${f1(g.days)}일분</b>` : '')
+      + (g && g.delta != null ? ` · 전월 월초 대비 <b style="color:${g.delta > 0 ? '#b91c1c' : '#15803d'};">${g.delta >= 0 ? '+' : '−'}${f1(Math.abs(g.delta))} HL</b> ${MUT('(' + (g.delta >= 0 ? '+' : '−') + csTxt(g.delta) + (g.delta > 0 ? ', 늘면 이번 달 출고 감소' : '') + ')')}` : ` ${MUT('· 전월 재고 없음')}`));
+  }
+  // ⑤ 임팩트: 최소 재고 초과분 → 이번 달 출고 감소·달성률 영향
+  function rImpact(ST) {
+    if (!ST || !(ST.rofo || ST.fcst)) return '';
+    const g = ST.rofo || ST.fcst;
+    const body = g.excess > 0
+      ? `최소 ${ST.targetDays}일분 초과 <b>${f1(g.excess)} HL</b> ${MUT('(' + csTxt(g.excess) + ')')} → 이번 달 출고 감소 요인 · 달성률 ${ST.rofo ? 'RoFo ' + pill(impSig(ST.rofo), impTxt(ST.rofo)) : ''}${ST.fcst ? ' FCST ' + pill(impSig(ST.fcst), impTxt(ST.fcst)) : ''}`
+      : `최소 ${ST.targetDays}일분 미만 → 추가 출고 여지 <b>${f1(-g.excess)} HL</b>`;
+    return ROW('⑤', '임팩트', body);
+  }
+  // ⑥ 주요 SKU: FCST·MTD·진행률·마감 전망·전주 대비
+  function rSku(B, noWow) {
     if (!B || !B.length) return '';
-    const rows = B.map(x => `<tr><td ${TDL}>${esc(x.label)}${x.unit === 'keg' ? SMALL('단위 keg') : ''}</td><td ${TD}>${hc(x.fcst, x.csf, x.unit)}</td><td ${TD}>${hc(x.mtd, x.csf, x.unit)}</td>`
-      + `<td ${TD}>${hc(x.expClose, x.csf, x.unit)}</td><td ${TD}>${pill(x.sigClose, pct(x.vsFcst))}</td><td ${TD}>${hc(x.short, x.csf, x.unit, true)}</td>`
-      + `<td ${TD}>${hc(x.needWeekly, x.csf, x.unit)}</td><td ${TD}>${hc(x.recentWeekly, x.csf, x.unit)}</td></tr>`).join('');
-    return H('B. 핵심 SKU (HL · c/s)') + TABLE(
-      `<th ${THL}>SKU</th><th ${TH}>월 FCST</th><th ${TH}>MTD</th><th ${TH}>마감 전망</th><th ${TH}>FCST 대비</th><th ${TH}>부족·초과</th><th ${TH}>주당 필요</th><th ${TH}>최근 주당</th>`, rows)
-      + NOTE(isAlsm ? 'ALSM SKU 최근 주당 = MTD 런레이트 (SKU별 일자 실적 없음) · c/s = SKU 실제 박스' : 'c/s = SKU 실제 박스(20L은 keg)');
+    const rows = B.map(x => { const u = x.unit;
+      return `<tr><td ${TDL}>${esc(x.label)}</td><td ${TD}>${f0(x.fcst / x.csf)}</td><td ${TD}>${f0(x.mtd / x.csf)}</td>`
+        + `<td ${TD}>${pct(x.progress)}</td><td ${TD}>${pill(x.sigClose, pct(x.vsFcst))}${x.short != null ? SMALL((x.short >= 0 ? '+' : '−') + csTxt(x.short, x.csf, u)) : ''}</td>`
+        + `<td ${TD}>${noWow || x.wow == null ? '—' : `<span style="color:${x.wow >= 0 ? '#15803d' : '#b91c1c'};">${x.wow >= 0 ? '+' : '−'}${csTxt(x.wow, x.csf, u)}</span>`}</td></tr>`; }).join('');
+    return ROW('⑥', '주요 SKU', '') + TABLE(`<th ${THL}>SKU (c/s·keg)</th><th ${TH}>FCST</th><th ${TH}>MTD</th><th ${TH}>진행률</th><th ${TH}>마감 전망</th><th ${TH}>전주 대비</th>`, rows);
   }
-  const ST = { short: ['최소 미만', SIG.ok], over: ['초과', SIG.warn], ok: ['적정', SIG.ok], check: ['확인 필요', SIG.warn], idle: ['판매 없음', null], none: ['—', null] };
-  // 전월 월초 재고 대비 증감 칸 (늘었으면 빨강 = 이번 달 출고를 더 깎음)
-  const deltaCell = (g, fmt, u) => !g || g.delta == null ? '<span style="color:#9ca3af;">전월 없음</span>'
-    : '<b style="color:' + (g.delta > 0 ? '#b91c1c' : '#15803d') + ';">' + (g.delta >= 0 ? '+' : '−') + fmt(Math.abs(g.delta)) + u + '</b>'
-      + SMALL((g.deltaDays >= 0 ? '+' : '−') + f1(Math.abs(g.deltaDays)) + '일분');
-  const ST_ = ST;
-  function stockGoalRow(name, g, unitLbl) {
-    if (!g) return `<tr><td ${TDL}><b>${name}</b></td><td ${TD} colspan="5"><span style="color:#9ca3af;">목표 없음</span></td></tr>`;
-    const st = ST[g.status] || ST.none;
-    return `<tr><td ${TDL}><b>${name}</b></td><td ${TD}>${f1(g.goal)} ${unitLbl}</td><td ${TD}>${st[1] ? pill(st[1], f1(g.days) + '일') : f1(g.days) + '일'}</td>`
-      + `<td ${TD}>${'<b style="color:' + (g.excess > 0 ? '#b91c1c' : '#15803d') + ';">' + (g.excess > 0 ? '+' : '−') + f1(Math.abs(g.excess)) + ' ' + unitLbl + '</b>'}</td>`
-      + `<td ${TD}>${pill(g.impact < RULE.stockImpactQ ? SIG.bad : g.impact < 0 ? SIG.warn : SIG.ok, (g.impact >= 0 ? '+' : '−') + Math.abs(Math.round(g.impact * 100)) + '%p')}</td>`
-      + `<td ${TD}>${deltaCell(g, f1, ' ' + unitLbl)}</td></tr>`;
-  }
-  function stockTable(ST, S, title) {
-    if (!ST && !(S && S.length)) return '';
-    const tg = ST ? ST.targetDays : S[0].th.min;
-    let h = H(title || '월초 도매장 재고 → 이번 달 영향');
-    if (ST) h += `<div style="font-size:12px;color:#374151;margin:2px 0;">월초 도매장 재고 <b>${f1(ST.hl)} HL</b> (${f0(ST.hl / RULE.csStd)} c/s · 입력 ${ST.n}개 SKU)</div>`
-      + TABLE(`<th ${THL}>목표 기준</th><th ${TH}>월 목표</th><th ${TH}>재고일수</th><th ${TH}>최소(${tg}일분) 초과<br>(= 출고 감소)</th><th ${TH}>달성률 영향</th><th ${TH}>전월 월초 대비</th>`,
-        stockGoalRow('RoFo', ST.rofo, 'HL') + stockGoalRow('FCST', ST.fcst, 'HL'));
-    if (S && S.length) h += `<div style="font-size:12px;color:#374151;margin:6px 0 2px;">재고 상위 ${S.length} SKU (FCST 대비)</div>` + TABLE(
-      `<th ${THL}>SKU</th><th ${TH}>월초 재고</th><th ${TH}>월 FCST</th><th ${TH}>재고율<br>(÷FCST)</th><th ${TH}>재고일수<br>(FCST 기준)</th><th ${TH}>최소 초과<br>(= 출고 감소)</th><th ${TH}>전월 월초 대비</th>`,
-      S.map(x => { const u = x.unit === 'keg' ? ' keg' : ' c/s', g = x.vs, st = g ? (ST_[g.status] || ST_.none) : ST_.none;
-        return `<tr><td ${TDL}>${esc(x.label)}</td><td ${TD}>${f0(x.qty)}${u}${SMALL(f1(x.hl) + ' HL')}</td><td ${TD}>${x.fcstQty != null ? f0(x.fcstQty) + u : '—'}</td>`
-          + `<td ${TD}>${pct(x.ratio)}</td><td ${TD}>${g ? (st[1] ? pill(st[1], f1(g.days) + '일') : f1(g.days) + '일') : '—'}</td>`
-          + `<td ${TD}>${g ? '<b style="color:' + (g.excess > 0 ? '#b91c1c' : '#15803d') + ';">' + (g.excess > 0 ? '+' : '−') + f0(Math.abs(g.excess)) + u + '</b>' + SMALL(g.excess > 0 ? '출고 줄이는 요인' : '더 나갈 여지') : '—'}</td>`
-          + `<td ${TD}>${deltaCell(g, f0, u)}</td></tr>`; }).join(''));
-    return h + NOTE(`참고자료 · 도매장 재고(통합 FCST 양식 '월초 재고') · 재고일수 = 월초 재고 ÷ (월 목표 ÷ 달력일) · 기준 = 운영 최소 ${tg}일분 — 도매장이 그보다 더 들고 있으면 그만큼 이번 달 우리 출고가 덜 나간다고 보고 달성률 영향 = −초과분 ÷ 월 목표 · 전월 월초 대비 증가 = 전월에 밀어 넣은 물량(이번 달 출고 감소) · SKU별 RoFo는 지점 단위로 없어 SKU는 FCST 기준 · ${RULE.stockCheckDays}일 초과는 '확인 필요' · Stock & Cover 탭(7/14일)과 기준이 다름`);
-  }
-  function blockC(C, csf, title) {
-    const items = [];
-    if (C.change != null) items.push(`지난주 대비 <b style="color:${C.change >= 0 ? '#15803d' : '#b91c1c'};">${sgn(C.change)} HL (${C.change >= 0 ? '+' : '−'}${f0(Math.abs(C.change) / csf)} c/s)</b>${C.changePct != null ? ' · ' + (C.changePct >= 0 ? '+' : '') + (C.changePct * 100).toFixed(1) + '%' : ''} · ${f1(C.lastWeek)} → ${f1(C.thisWeek)} HL`);
-    else items.push('지난주 대비 비교 없음 (이번 달 첫 제출)');
-    if (C.topSku && C.topSku.length) items.push('많이 바뀐 SKU: ' + C.topSku.map(t => `${esc(t.sku)} <b style="color:${t.d >= 0 ? '#15803d' : '#b91c1c'};">${t.d >= 0 ? '+' : '−'}${f0(Math.abs(t.d) / t.csf)} c/s</b>`).join(' · '));
-    if (C.trend && C.trend.series && C.trend.series.length) items.push('주차별 제출 FCST: ' + C.trend.series.map(s => `W${s.w} ${f0(s.hl)}`).join(' → ') + ' HL' + (C.trend.down2 ? ' — <b style="color:#b91c1c;">2주 연속 하향</b>' : ''));
-    return H(title || 'C. FCST 변화') + '<ul style="margin:2px 0 8px 18px;padding:0;font-size:12px;line-height:1.75;">' + items.map(t => `<li>${t}</li>`).join('') + '</ul>';
-  }
-  function blockE(E) {
-    if (!E || !E.length) return H('E. 미팅 질문') + '<div style="font-size:12px;color:#15803d;">규칙에 걸린 항목 없음</div>';
-    return H('E. 미팅 질문') + '<ol style="margin:2px 0 6px 18px;padding:0;font-size:12.5px;line-height:1.8;">' + E.map(q => `<li>${esc(q)}</li>`).join('') + '</ol>';
+  function rQuestions(E) {
+    if (!E || !E.length) return '';
+    return `<div style="margin-top:8px;font-size:12.5px;"><b style="color:#205527;">확인할 점</b><ol style="margin:2px 0 4px 18px;padding:0;line-height:1.75;">${E.map(q => `<li>${esc(q)}</li>`).join('')}</ol></div>`;
   }
   function footer(R) {
-    return `<div style="margin-top:10px;padding-top:6px;border-top:1px dashed #e5e7eb;font-size:10.5px;color:#9ca3af;">자동 생성 ${new Date(R.generatedAt).toLocaleString('ko-KR')} · DSR ~${esc(R.dsrAsOf || '-')} · 영업일 ${R.wd.elapsed}/${R.wd.total} · 평소 진도 기준 ${esc(R.baseline.src)}</div>`;
+    return `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed #e5e7eb;font-size:10.5px;color:#9ca3af;line-height:1.6;">`
+      + `진행률 = MTD ÷ FCST, 평소 이맘때 = 지점 발주패턴 · 마감 전망 = MTD ÷ 평소 누적 비중 · 재고 = 통합 FCST 양식 월초 도매장 재고, 최소 ${RULE.stockMinDays}일분 초과분 = 이번 달 출고 감소 · c/s = 환산(330ml×24), SKU는 실제 박스·keg`
+      + `<br>자동 생성 ${new Date(R.generatedAt).toLocaleString('ko-KR')} · DSR ~${esc(R.dsrAsOf || '-')} · 영업일 ${R.wd.elapsed}/${R.wd.total}</div>`;
   }
-  function regionTable(regions) {
+  function regionLine(regions) {
     if (!regions || !regions.length) return '';
-    return H('권역 실적 (FCST는 ALSM 합계로만)') + TABLE(`<th ${THL}>권역</th><th ${TH}>MTD</th><th ${TH}>YTD(마감월)</th><th ${TH}>전년 대비</th>`,
-      regions.map(r => `<tr><td ${TDL}>${esc(r.key)}</td><td ${TD}>${hc(r.mtd, RULE.csStd)}</td><td ${TD}>${f0(r.ytd)}</td><td ${TD}>${r.ytdLy > 0 ? ((r.ytd / r.ytdLy - 1) >= 0 ? '+' : '') + ((r.ytd / r.ytdLy - 1) * 100).toFixed(1) + '%' : '—'}</td></tr>`).join(''));
+    return ROW('', '권역 실적', regions.map(r => `${esc(r.key)} ${f1(r.mtd)} HL`).join(' · ') + ' ' + MUT('(FCST는 ALSM 합계로만)'));
   }
-  function stockHead(STk) {
-    if (!STk || !STk.rofo && !STk.fcst) return '';
-    const r = STk.rofo, f = STk.fcst, main = r || f;
-    const imp = g => g ? (g.impact >= 0 ? '+' : '−') + Math.abs(Math.round(g.impact * 100)) + '%p' : '—';
-    return `<div style="font-size:12.5px;margin:-2px 0 6px;"><span>월초 재고 영향 ${pill(main.impact < RULE.stockImpactQ ? SIG.bad : main.impact < 0 ? SIG.warn : SIG.ok, 'RoFo ' + imp(r) + ' · FCST ' + imp(f))} `
-      + `<span style="color:#6b7280;">도매장 재고 ${f1(STk.hl)} HL = ${r ? 'RoFo ' + f1(r.days) + '일분' : ''}${r && f ? ' · ' : ''}${f ? 'FCST ' + f1(f.days) + '일분' : ''} (최소 ${STk.targetDays}일분 초과분 = 출고 감소)`
-      + `${main.delta != null ? ' · 전월 월초 대비 ' + (main.delta >= 0 ? '+' : '−') + f1(Math.abs(main.delta)) + ' HL' : ''}</span></span></div>`;
-  }
+
   function branchHtml(R, b) {
-    return headLine(b.A, b.C) + stockHead(b.ST) + targetTable(b.A) + paceTable(b.A) + skuTable(b.B, b.key === 'alsm') + stockTable(b.ST, b.S) + regionTable(b.regions) + blockC(b.C, RULE.csStd) + blockE(b.E) + footer(R);
+    return rTarget(b.A) + rWeek(b.C) + rProgress(b.A) + rStock(b.ST) + rImpact(b.ST) + rSku(b.B, !b.C || b.C.change == null) + regionLine(b.regions) + rQuestions(b.E) + footer(R);
   }
   function ttlHtml(R) {
     const t = R.ttl, all = [...R.branches, R.alsm].filter(Boolean);
-    const rows = all.map(b => `<tr><td ${TDL}><b>${esc(b.label)}</b></td><td ${TD}>${hc(b.A.fcst, RULE.csStd)}</td>`
-      + `<td ${TD}>${pill(achSig(b.A.fcstVsRofo), pct(b.A.fcstVsRofo))}</td><td ${TD}>${pill(achSig(b.A.fcstVsAp), pct(b.A.fcstVsAp))}</td>`
-      + `<td ${TD}>${pill(b.A.sigProgress, pp(b.A.progressGap))}</td><td ${TD}>${pill(b.A.sigClose, pct(b.A.vsFcst))}</td><td ${TD}>${hc(b.A.short, RULE.csStd, null, true)}</td>`
-      + `<td ${TD}>${b.ST && b.ST.rofo ? pill(b.ST.rofo.impact < RULE.stockImpactQ ? SIG.bad : b.ST.rofo.impact < 0 ? SIG.warn : SIG.ok, (b.ST.rofo.impact >= 0 ? '+' : '−') + Math.abs(Math.round(b.ST.rofo.impact * 100)) + '%p') + SMALL('RoFo ' + f1(b.ST.rofo.days) + '일분') : '—'}</td>`
-      + `<td ${TD}>${b.C.trend && b.C.trend.down2 ? pill(SIG.bad, '↓↓') : (trendText(b.C.trend) ? '<span style="color:#6b7280;font-size:11px;">' + trendText(b.C.trend) + '</span>' : '—')}</td><td ${TD}>${b.E.length}</td></tr>`).join('');
-    return headLine(t.A, null) + stockHead(t.ST) + targetTable(t.A) + paceTable(t.A)
-      + H('지점별 (HL · 환산 c/s)') + TABLE(`<th ${THL}>지점</th><th ${TH}>월 FCST</th><th ${TH}>FCST÷RoFo</th><th ${TH}>FCST÷AP</th><th ${TH}>진도</th><th ${TH}>마감 전망</th><th ${TH}>부족·초과</th><th ${TH}>월초 재고 영향<br>(RoFo 달성률)</th><th ${TH}>FCST 추이</th><th ${TH}>질문</th>`, rows)
-      + NOTE('ALSM은 별도 채널 — On TTL에 합산하지 않음') + blockC(t.C, RULE.csStd) + footer(R);
+    const rows = all.map(b => `<tr><td ${TDL}><b>${esc(b.label)}</b></td>`
+      + `<td ${TD}>${pill(achSig(b.A.fcstVsRofo), pct(b.A.fcstVsRofo))}</td>`
+      + `<td ${TD}>${b.C && b.C.change != null ? `<span style="color:${b.C.change >= 0 ? '#15803d' : '#b91c1c'};">${sgn(b.C.change)}</span>` : '—'}</td>`
+      + `<td ${TD}>${pill(b.A.sigProgress, pct(b.A.progress))}${SMALL('평소 ' + pct(b.A.baseline))}</td>`
+      + `<td ${TD}>${pill(b.A.sigClose, pct(b.A.vsFcst))}</td>`
+      + `<td ${TD}>${b.ST && (b.ST.rofo || b.ST.fcst) ? f1((b.ST.rofo || b.ST.fcst).days) + '일분' : '—'}</td>`
+      + `<td ${TD}>${b.ST && b.ST.rofo ? pill(impSig(b.ST.rofo), impTxt(b.ST.rofo)) : '—'}</td></tr>`).join('');
+    return rTarget(t.A) + rWeek(t.C) + rProgress(t.A) + rStock(t.ST) + rImpact(t.ST)
+      + ROW('⑥', '지점별', '') + TABLE(`<th ${THL}>지점</th><th ${TH}>FCST÷RoFo</th><th ${TH}>전주 대비<br>(HL)</th><th ${TH}>진행률</th><th ${TH}>마감 전망</th><th ${TH}>재고<br>(RoFo 일분)</th><th ${TH}>임팩트<br>(RoFo %p)</th>`, rows)
+      + `<div style="font-size:11px;color:#9ca3af;">ALSM은 별도 채널 — On TTL에 합산하지 않음</div>` + footer(R);
   }
 
-  // ── 월 전환 주 카드 ──
-  function closeTable(T, cl) {
-    const row = (name, goal, ach) => `<tr><td ${TDL}><b>${name}</b></td><td ${TD}>${hc(goal, cl.csf)}</td><td ${TD}>${pill(name === 'FCST' ? cl.sigClose : achSig(ach), pct(ach))}</td><td ${TD}>${goal != null && cl.expClose != null ? hc(cl.expClose - goal, cl.csf, null, true) : '—'}</td></tr>`;
-    return H(`① ${T.prev.month}월 마감 전망 (HL · c/s)`)
-      + `<div style="font-size:12px;color:#374151;margin:2px 0;">실적 ${f1(cl.mtd)} HL · 남은 ${cl.remainWd}영업일 · 지금 속도면 <b>${f0(cl.expClose)} HL (${f0(cl.expClose / cl.csf)} c/s)</b>${cl.fcstSrc ? ' · FCST ' + esc(cl.fcstSrc) : ''}</div>`
-      + TABLE(`<th ${THL}>기준</th><th ${TH}>목표</th><th ${TH}>마감 전망 달성률</th><th ${TH}>전망 − 목표</th>`,
-        row('FCST', cl.fcst, cl.vsFcst) + row('RoFo', cl.rofo, cl.expVsRofo) + row('AP', cl.ap, cl.expVsAp));
-  }
-  function startTable(T, st) {
+  // ── 월 전환 주: 다음 달 타겟·재고 중심 + 전월 마감 ──
+  function rTargetNext(T, st) {
     const nm = T.next.month;
-    return H(`② ${nm}월 시작 (HL · c/s)`)
-      + TABLE(`<th ${THL}>기준</th><th ${TH}>목표</th><th ${TH}>FCST 달성률</th>`,
-        `<tr><td ${TDL}><b>FCST</b>${st.fcstSrc ? SMALL(esc(st.fcstSrc)) : ''}</td><td ${TD}>${st.fcst != null ? hc(st.fcst, st.csf) : '<span style="color:#b91c1c;">미제출</span>'}</td><td ${TD}><span style="color:#9ca3af;">기준</span></td></tr>`
-        + `<tr><td ${TDL}><b>RoFo</b></td><td ${TD}>${hc(st.rofo, st.csf)}</td><td ${TD}>${pill(achSig(st.fcstVsRofo), pct(st.fcstVsRofo))}</td></tr>`
-        + `<tr><td ${TDL}><b>AP</b></td><td ${TD}>${hc(st.ap, st.csf)}</td><td ${TD}>${pill(achSig(st.fcstVsAp), pct(st.fcstVsAp))}</td></tr>`
-        + `<tr><td ${TDL}><b>전년 ${nm}월</b></td><td ${TD}>${hc(st.ly, st.csf)}</td><td ${TD}>${st.vsLy != null ? (st.vsLy >= 0 ? '+' : '') + (st.vsLy * 100).toFixed(1) + '%' : '—'}</td></tr>`)
-      + `<div style="font-size:12px;color:#374151;margin:2px 0 4px;">${st.basis || '목표'} 달성에 <b>주당 ${f1(st.needWeekly)} HL (${f0(st.needWeekly / st.csf)} c/s)</b> 필요 · 최근 주당 ${f1(st.recentWeekly)} HL → 필요 속도 ${pill(st.sigSpeed, st.speedUp != null ? (st.speedUp >= 0 ? '+' : '−') + Math.abs(Math.round(st.speedUp * 100)) + '%' : '—')}</div>`
-      + NOTE(`필요 속도 = 주당 필요 ÷ ${T.prev.month}월 최근 2주 주당 실적 − 1 (0% 이하 유효 / +20% 이하 주의) · ${nm}월 영업일 ${st.totalWd}일${st.basis === 'RoFo' ? ' · FCST 미제출이라 RoFo 기준' : ''}`);
+    if (st.fcst == null) return ROW('①', '타겟', `${nm}월 <span style="color:#b91c1c;">FCST 미제출</span> ${MUT('RoFo ' + f1(st.rofo) + ' HL · AP ' + f1(st.ap) + ' HL')}`);
+    return ROW('①', '타겟', `${nm}월 FCST <b>${f1(st.fcst)} HL</b> ${MUT('(' + csTxt(st.fcst, st.csf) + ')')} → RoFo ${pill(achSig(st.fcstVsRofo), pct(st.fcstVsRofo))} ${MUT(f1(st.rofo) + ' HL')} · AP ${pill(achSig(st.fcstVsAp), pct(st.fcstVsAp))} ${MUT(f1(st.ap) + ' HL')}`
+      + (st.vsLy != null ? ` · 전년 ${nm}월 대비 ${MUT((st.vsLy >= 0 ? '+' : '') + (st.vsLy * 100).toFixed(1) + '%')}` : ''));
   }
-  function startSkuTable(T, B) {
+  function rProgressTransition(T, t) {
+    const cl = t.close, st = t.start;
+    const a = cl.expClose != null && cl.fcst != null
+      ? `${T.prev.month}월 마감 전망 <b>${f0(cl.expClose)} HL</b> = FCST ${pill(cl.sigClose, pct(cl.vsFcst))} ${MUT((cl.short >= 0 ? '초과 ' : '부족 ') + f1(Math.abs(cl.short)) + ' HL')}${cl.rofo != null ? ' · RoFo ' + pill(achSig(cl.expVsRofo), pct(cl.expVsRofo)) : ''}`
+      : `${T.prev.month}월 실적 ${f1(cl.mtd)} HL`;
+    const b = st.needWeekly != null ? `<br>${T.next.month}월 ${st.basis || ''} 달성에 주당 <b>${f1(st.needWeekly)} HL</b> 필요 ${MUT('최근 주당 ' + f1(st.recentWeekly) + ' HL')} → ${pill(st.sigSpeed, speedTxt(st.speedUp))}` : '';
+    return ROW('③', '진행률', a + b);
+  }
+  function rSkuNext(T, B) {
     if (!B || !B.length) return '';
-    return H(`${T.next.month}월 핵심 SKU (HL · c/s)`) + TABLE(`<th ${THL}>SKU</th><th ${TH}>월 FCST</th><th ${TH}>주당 필요</th><th ${TH}>최근 주당</th><th ${TH}>필요 속도</th>`,
-      B.map(x => `<tr><td ${TDL}>${esc(x.label)}</td><td ${TD}>${hc(x.fcst, x.csf, x.unit)}</td><td ${TD}>${hc(x.needWeekly, x.csf, x.unit)}</td><td ${TD}>${hc(x.recentWeekly, x.csf, x.unit)}</td>`
-        + `<td ${TD}>${pill(x.sigSpeed, x.speedUp != null ? (x.speedUp >= 0 ? '+' : '−') + Math.abs(Math.round(x.speedUp * 100)) + '%' : '—')}</td></tr>`).join(''));
+    return ROW('⑥', '주요 SKU', MUT(T.next.month + '월')) + TABLE(`<th ${THL}>SKU (c/s·keg)</th><th ${TH}>월 FCST</th><th ${TH}>주당 필요</th><th ${TH}>최근 주당</th><th ${TH}>필요 속도</th>`,
+      B.map(x => `<tr><td ${TDL}>${esc(x.label)}</td><td ${TD}>${f0(x.fcst / x.csf)}</td><td ${TD}>${f0(x.needWeekly / x.csf)}</td><td ${TD}>${f0(x.recentWeekly / x.csf)}</td><td ${TD}>${pill(x.sigSpeed, speedTxt(x.speedUp))}</td></tr>`).join(''));
   }
-  function transitionHead(T, t) {
-    return `<div style="font-size:12px;color:#6b7280;margin-bottom:4px;">월 전환 주 — <b style="color:#205527;">${T.prev.month}월 마감</b> · <b style="color:#205527;">${T.next.month}월 시작</b></div>`
-      + `<div style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;margin-bottom:4px;">`
-      + `<span>${T.prev.month}월 마감 전망 ${pill(t.close.sigClose, pct(t.close.vsFcst))} <span style="color:#6b7280;">FCST ${t.close.short >= 0 ? '초과' : '부족'} ${f1(Math.abs(t.close.short))} HL (${f0(Math.abs(t.close.short) / t.close.csf)} c/s)</span></span>`
-      + `<span>${T.next.month}월 필요 속도 ${pill(t.start.sigSpeed, t.start.speedUp != null ? (t.start.speedUp >= 0 ? '+' : '−') + Math.abs(Math.round(t.start.speedUp * 100)) + '%' : '—')} <span style="color:#6b7280;">${t.start.basis || ''} 기준 주당 ${f1(t.start.needWeekly)} HL 필요</span>${t.start.fcst == null ? ' ' + pill(SIG.warn, T.next.month + '월 FCST 미제출') : ''}</span>`
-      + `</div>`;
+  function transitionTag(T) {
+    return `<div style="font-size:11.5px;color:#6b7280;margin-bottom:2px;">월 전환 주 — <b style="color:#205527;">${T.prev.month}월 마감 · ${T.next.month}월 시작</b></div>`;
   }
   function branchTransitionHtml(R, t, b) {
     const T = R.transition;
-    return transitionHead(T, t) + closeTable(T, t.close) + startTable(T, t.start) + startSkuTable(T, t.B) + stockTable(t.ST, t.S, `${T.next.month}월 월초 도매장 재고 → ${T.next.month}월 영향`)
-      + (b && b.C ? blockC(b.C, RULE.csStd, `C. FCST 변화 (${R.week.month}월 데이터)`) : '') + blockE(t.E) + footer(R);
+    return transitionTag(T) + rTargetNext(T, t.start) + rWeek(b && b.C) + rProgressTransition(T, t) + rStock(t.ST, T.next.month) + rImpact(t.ST) + rSkuNext(T, t.B) + rQuestions(t.E) + footer(R);
   }
   function ttlTransitionHtml(R) {
     const T = R.transition, t = T.ttl, all = [...T.branches, T.alsm].filter(Boolean);
-    const rows = all.map(x => `<tr><td ${TDL}><b>${esc(x.label)}</b></td><td ${TD}>${pill(x.close.sigClose, pct(x.close.vsFcst))}</td><td ${TD}>${hc(x.close.short, RULE.csStd, null, true)}</td>`
-      + `<td ${TD}>${x.start.fcst != null ? hc(x.start.fcst, RULE.csStd) : '<span style="color:#b91c1c;">미제출</span>'}</td><td ${TD}>${pill(achSig(x.start.fcstVsRofo), pct(x.start.fcstVsRofo))}</td><td ${TD}>${pill(achSig(x.start.fcstVsAp), pct(x.start.fcstVsAp))}</td>`
-      + `<td ${TD}>${pill(x.start.sigSpeed, x.start.speedUp != null ? (x.start.speedUp >= 0 ? '+' : '−') + Math.abs(Math.round(x.start.speedUp * 100)) + '%' : '—')}</td><td ${TD}>${x.E.length}</td></tr>`).join('');
-    return transitionHead(T, t) + closeTable(T, t.close) + startTable(T, t.start)
-      + H('지점별 (HL · 환산 c/s)') + TABLE(`<th ${THL}>지점</th><th ${TH}>${T.prev.month}월 마감 전망</th><th ${TH}>부족·초과</th><th ${TH}>${T.next.month}월 FCST</th><th ${TH}>FCST÷RoFo</th><th ${TH}>FCST÷AP</th><th ${TH}>필요 속도</th><th ${TH}>질문</th>`, rows)
-      + NOTE('ALSM은 별도 채널 — On TTL에 합산하지 않음') + footer(R);
+    const rows = all.map(x => `<tr><td ${TDL}><b>${esc(x.label)}</b></td>`
+      + `<td ${TD}>${x.start.fcst != null ? pill(achSig(x.start.fcstVsRofo), pct(x.start.fcstVsRofo)) : '<span style="color:#b91c1c;">미제출</span>'}</td>`
+      + `<td ${TD}>${pill(x.close.sigClose, pct(x.close.vsFcst))}</td>`
+      + `<td ${TD}>${pill(x.start.sigSpeed, speedTxt(x.start.speedUp))}</td>`
+      + `<td ${TD}>${x.ST && (x.ST.rofo || x.ST.fcst) ? f1((x.ST.rofo || x.ST.fcst).days) + '일분' : '—'}</td>`
+      + `<td ${TD}>${x.ST && x.ST.rofo ? pill(impSig(x.ST.rofo), impTxt(x.ST.rofo)) : '—'}</td></tr>`).join('');
+    return transitionTag(T) + rTargetNext(T, t.start) + rWeek(R.ttl.C) + rProgressTransition(T, t) + rStock(t.ST, T.next.month) + rImpact(t.ST)
+      + ROW('⑥', '지점별', '') + TABLE(`<th ${THL}>지점</th><th ${TH}>${T.next.month}월 FCST÷RoFo</th><th ${TH}>${T.prev.month}월 마감 전망</th><th ${TH}>${T.next.month}월 필요 속도</th><th ${TH}>${T.next.month}월 재고<br>(RoFo 일분)</th><th ${TH}>임팩트<br>(RoFo %p)</th>`, rows)
+      + `<div style="font-size:11px;color:#9ca3af;">ALSM은 별도 채널 — On TTL에 합산하지 않음</div>` + footer(R);
   }
 
   // 계산 결과 → 자동 카드 배열 (On TTL, 지점 5, ALSM)
