@@ -2,7 +2,7 @@
 //  branch_weekly.js — 지점별 주간 분석 (Weekly Review 지점별분석 스펙 1단계) · Weekly Meeting 회의록 자동 카드
 //
 //  · 계산(compute)과 카드 HTML(cards)만 담당. 회의록 저장·잠금은 index.html(Minutes)이 한다.
-//  · 입력은 대시보드 데이터(DASHBOARD_DATA)와 ALSM 모델(window._ALSM)뿐 — 새 데이터 소스 없음.
+//  · 입력은 대시보드 데이터(DASHBOARD_DATA)뿐 — 새 데이터 소스 없음.
 //  · 이 파일에는 규칙만 둔다. 물량·목표는 런타임에 Supabase 데이터에서 온다 (저장소 규칙).
 //
 //  지표 (2026-11-25 직관형으로 변경)
@@ -44,7 +44,6 @@
     daegu:   ['he20', 'he330b', 'he330c', 'su500b'],
     gwangju: ['he20', 'he330b', 'su500b'],
     daejeon: ['he20', 'he330b'],
-    alsm:    ['he500c', 'pa500c', 'ti500r'],
   };
 
   // ── 규칙 상수 ──
@@ -362,45 +361,6 @@
     return { key: b.key, label: b.label, cat: b.cat, A, B, C, S, ST, E, signal: worst(A.sigProgress, A.sigClose) };
   }
 
-  // ── ALSM (Off 스냅샷 모델, 권역 FCST 없음 → 합계) ──
-  function computeAlsm(Am, ctx) {
-    if (!Am || Am.error) return null;
-    const ci = ctx.ci;
-    const arr = Am.wf && Am.wf[ci];
-    let wk = null;
-    if (Array.isArray(arr)) for (let w = 4; w >= 0; w--) if ((+arr[w] || 0) > 0) { wk = { tw: +arr[w], lw: w > 0 ? (+arr[w - 1] || 0) : null }; break; }
-    const fcst = Am.fcst[ci] > 0 ? Am.fcst[ci] : (wk ? wk.tw : null);
-    // 최근 주당: 주간 발주(1~7일 단위) 중 끝난 주 최근 2개 평균 → 없으면 MTD 런레이트
-    let recent = null;
-    const wa = Am.wacct && Am.wacct[ci];
-    if (Array.isArray(wa)) {
-      const vals = wa.slice(0, Math.floor((ctx.asOfDay || 0) / 7)).filter(v => v > 0).slice(-2);
-      if (vals.length) recent = vals.reduce((s, v) => s + v, 0) / vals.length;
-    }
-    const mtd = num(Am.act[ci]);
-    if (recent == null && mtd != null && ctx.wd.elapsed > 0) recent = mtd / ctx.wd.elapsed * RULE.weekDays;
-    const A = monthView({ fcst, rofo: num(Am.rofo[ci]), ap: Am.ap && Am.ap[ci] > 0 ? Am.ap[ci] : null, mtd, recent,
-      remainWd: ctx.remainWd, ...ctx.patOf(null), csf: RULE.csStd });
-    A.landing = (fcst != null || mtd != null) ? sumArr(Am.act, 0, ci - 1) + Math.max(fcst || 0, mtd || 0) + sumArr(Am.rofo, ci + 1, 11) : null;
-    const B = CORE.alsm.map(id => {
-      const def = SKU[id];
-      const hit = (Am.skus || []).filter(s => def.match(s.sku));
-      if (!hit.length) return null;
-      const f = hit.reduce((s, r) => s + (+r.fcst[ci] || 0), 0), m = hit.reduce((s, r) => s + (+r.act[ci] || 0), 0);
-      const x = monthView({ fcst: f, mtd: m, recent: ctx.wd.elapsed > 0 ? m / ctx.wd.elapsed * RULE.weekDays : null,
-        remainWd: ctx.remainWd, ...ctx.patOf(null), csf: ctx.hfOf(hit[0].sku) });
-      return Object.assign(x, { id, label: def.label, unit: 'cs', skus: hit.map(h => h.sku) });
-    }).filter(Boolean);
-    const series = Array.isArray(arr) ? arr.map((v, k) => ({ w: k + 1, hl: +v || 0 })).filter(x => x.hl > 0) : [];
-    const n = series.length;
-    const C = { thisWeek: wk ? wk.tw : fcst, lastWeek: wk ? wk.lw : null, change: (wk && wk.lw != null) ? wk.tw - wk.lw : null,
-      changePct: wk ? ratio(wk.tw - (wk.lw || 0), wk.lw) : null, topSku: [],
-      trend: n ? { series, down2: n >= 3 && series[n - 1].hl < series[n - 2].hl - RULE.downTol && series[n - 2].hl < series[n - 3].hl - RULE.downTol } : null };
-    const regions = (Am.regions || []).map(r => ({ key: r.key, mtd: num(r.act[ci]), ytd: sumArr(r.act, 0, ci - 1), ytdLy: sumArr(r.ly, 0, ci - 1) }));
-    return { key: 'alsm', label: 'ALSM', cat: 'alsm', A, B, C, E: questions('ALSM', A, B, C, ctx.mon === 12), regions,
-      signal: worst(A.sigProgress, A.sigClose), basis: '합계(권역 FCST 없음)' };
-  }
-
   // ── 월 전환 주: ① 전월 마감 ② 다음 달 시작 ──
   function monthFcst(D, b, ctx, y, m) {
     if (ctx.mon === m && y === ctx.year) {
@@ -412,7 +372,7 @@
     const bf = b.book ? bookFcst(D, b.book, y, m, sku => ctx.hfOf(sku)) : null;
     return bf ? { hl: bf.hl, bySku: bf.bySku, src: `W${bf.col} 제출` } : null;
   }
-  function computeTransition(D, ctx, span, alsmModel, alsmRes) {
+  function computeTransition(D, ctx, span) {
     const op = D.order_pattern;
     const pm = span.prev.month, nm = span.next.month, py = span.prev.year, ny = span.next.year;
     const L = (op && op.daily_labels) || [];
@@ -455,21 +415,11 @@
     if (ttl.close.fcst == null) { const s = branches.reduce((a, x) => a + (x.close.fcst || 0), 0); if (s > 0) Object.assign(ttl.close, monthView(Object.assign({}, ttl.close, { fcst: s, recent: ttl.close.recentWeekly, baseline: null })), { fcstSrc: '지점 합' }); }
     if (ttl.start.fcst == null && branches.every(x => x.start.fcst != null)) Object.assign(ttl.start, startView(Object.assign({}, ttl.start, { fcst: branches.reduce((a, x) => a + x.start.fcst, 0), recent: ttl.start.recentWeekly })), { fcstSrc: '지점 합' });
     ttl.B = []; ttl.E = [];
-    let alsm = null;
-    if (alsmModel && !alsmModel.error && alsmRes) {
-      const lastWf = m => { const a = alsmModel.wf && alsmModel.wf[m - 1]; if (!Array.isArray(a)) return null; for (let w = 4; w >= 0; w--) if (+a[w] > 0) return +a[w]; return null; };
-      const recent = alsmRes.A.recentWeekly;
-      const close = monthView({ fcst: inFY(py) ? (alsmModel.fcst[pm - 1] > 0 ? alsmModel.fcst[pm - 1] : lastWf(pm)) : null, rofo: inFY(py) ? num(alsmModel.rofo[pm - 1]) : null,
-        ap: inFY(py) && alsmModel.ap && alsmModel.ap[pm - 1] > 0 ? alsmModel.ap[pm - 1] : null, mtd: inFY(py) ? num(alsmModel.act[pm - 1]) : null, recent, remainWd, baseline: null, csf: RULE.csStd });
-      const start = startView({ fcst: inFY(ny) ? (alsmModel.fcst[nm - 1] > 0 ? alsmModel.fcst[nm - 1] : lastWf(nm)) : null, rofo: inFY(ny) ? num(alsmModel.rofo[nm - 1]) : null,
-        ap: inFY(ny) && alsmModel.ap && alsmModel.ap[nm - 1] > 0 ? alsmModel.ap[nm - 1] : null, ly: inFY(ny) ? num(alsmModel.ly[nm - 1]) : null, totalWd: nmWd, recent, csf: RULE.csStd });
-      alsm = { key: 'alsm', label: 'ALSM', cat: 'alsm', close, start, B: [], E: transitionQuestions('ALSM', close, start, pm, nm), signal: worst(close.sigClose, start.sigSpeed) };
-    }
-    return { prev: { year: py, month: pm, remainWd }, next: { year: ny, month: nm, totalWd: nmWd }, ttl, branches, alsm };
+    return { prev: { year: py, month: pm, remainWd }, next: { year: ny, month: nm, totalWd: nmWd }, ttl, branches };
   }
 
   // ── 전체 ──
-  //  opts: { alsm: window._ALSM, hfOf: sku → HL 계수, meeting: { label, span:{prev,next} } }
+  //  opts: { hfOf: sku → HL 계수, meeting: { label, span:{prev,next} } }  (ALSM은 2026-12-05부터 Off 채널 — 카드 없음)
   function compute(D, opts) {
     opts = opts || {};
     const wd = D.wd_progress || {};
@@ -498,15 +448,14 @@
     const branches = BRANCHES.map(b => computeBranch(D, b, ctx));
     const ttl = computeBranch(D, { key: 'ttl', label: 'On TTL', hl: 'TTL', sku: 'On Trade Total', book: null, groups: (op && op.groups) || [], cat: 'on_trade' }, ctx);
     ttl.B = []; ttl.E = [];
-    const alsm = computeAlsm(opts.alsm, ctx);
     const span = opts.meeting && opts.meeting.span;
     return {
       generatedAt: new Date().toISOString(),
       week: D.wk_meta ? { num: D.wk_meta.num, label: D.wk_meta.label, month: mon } : { month: mon },
       wd: { elapsed: wd.elapsed, total: wd.total, pct: wd.pct },
       dsrAsOf: asOf, baseline: { v: baseline, src: baseSrc },
-      ttl, branches, alsm,
-      transition: span ? computeTransition(D, ctx, span, opts.alsm, alsm) : null,
+      ttl, branches,
+      transition: span ? computeTransition(D, ctx, span) : null,
       meeting: opts.meeting ? { label: opts.meeting.label } : null,
       rules: RULE,
     };
@@ -615,16 +564,13 @@
       + `진행률 = MTD ÷ FCST, 평소 이맘때 = 지점 발주패턴 · 마감 전망 = MTD ÷ 평소 누적 비중 · 재고 = 통합 FCST 양식 월초 도매장 재고, 최소 ${RULE.stockMinDays}일분 초과분 = 이번 달 출고 감소 · c/s = 환산(330ml×24), SKU는 실제 박스·keg`
       + `<br>자동 생성 ${new Date(R.generatedAt).toLocaleString('ko-KR')} · DSR ~${esc(R.dsrAsOf || '-')} · 영업일 ${R.wd.elapsed}/${R.wd.total}</div>`;
   }
-  function regionLine(regions) {
-    if (!regions || !regions.length) return '';
-    return ROW('', '권역 실적', regions.map(r => `${esc(r.key)} ${f1(r.mtd)} HL`).join(' · ') + ' ' + MUT('(FCST는 ALSM 합계로만)'));
-  }
+
 
   function branchHtml(R, b) {
-    return rTarget(b.A) + rWeek(b.C) + rProgress(b.A) + rStock(b.ST) + rImpact(b.ST) + rSku(b.B, !b.C || b.C.change == null) + regionLine(b.regions) + rQuestions(b.E) + footer(R);
+    return rTarget(b.A) + rWeek(b.C) + rProgress(b.A) + rStock(b.ST) + rImpact(b.ST) + rSku(b.B, !b.C || b.C.change == null) + rQuestions(b.E) + footer(R);
   }
   function ttlHtml(R) {
-    const t = R.ttl, all = [...R.branches, R.alsm].filter(Boolean);
+    const t = R.ttl, all = R.branches;
     const rows = all.map(b => `<tr><td ${TDL}><b>${esc(b.label)}</b></td>`
       + `<td ${TD}>${pill(achSig(b.A.fcstVsAp), pct(b.A.fcstVsAp))}</td>`
       + `<td ${TD}>${pill(achSig(b.A.fcstVsRofo), pct(b.A.fcstVsRofo))}</td>`
@@ -635,7 +581,7 @@
       + `<td ${TD}>${b.ST && b.ST.ap ? pill(impSig(b.ST.ap), impTxt(b.ST.ap)) : '—'}${b.ST && b.ST.rofo ? SMALL('RoFo ' + impTxt(b.ST.rofo)) : ''}</td></tr>`).join('');
     return rTarget(t.A) + rWeek(t.C) + rProgress(t.A) + rStock(t.ST) + rImpact(t.ST)
       + ROW('⑥', '지점별', '') + TABLE(`<th ${THL}>지점</th><th ${TH}>FCST÷AP</th><th ${TH}>FCST÷RoFo</th><th ${TH}>전주 대비<br>(HL)</th><th ${TH}>진행률</th><th ${TH}>마감 전망</th><th ${TH}>재고<br>(AP 일분)</th><th ${TH}>임팩트<br>(AP %p)</th>`, rows)
-      + `<div style="font-size:11px;color:#9ca3af;">ALSM은 별도 채널 — On TTL에 합산하지 않음</div>` + footer(R);
+      + footer(R);
   }
 
   // ── 월 전환 주: 다음 달 타겟·재고 중심 + 전월 마감 ──
@@ -666,7 +612,7 @@
     return transitionTag(T) + rTargetNext(T, t.start) + rWeek(b && b.C) + rProgressTransition(T, t) + rStock(t.ST, T.next.month) + rImpact(t.ST) + rSkuNext(T, t.B) + rQuestions(t.E) + footer(R);
   }
   function ttlTransitionHtml(R) {
-    const T = R.transition, t = T.ttl, all = [...T.branches, T.alsm].filter(Boolean);
+    const T = R.transition, t = T.ttl, all = T.branches;
     const rows = all.map(x => `<tr><td ${TDL}><b>${esc(x.label)}</b></td>`
       + `<td ${TD}>${x.start.fcst != null ? pill(achSig(x.start.fcstVsAp), pct(x.start.fcstVsAp)) : '<span style="color:#b91c1c;">미제출</span>'}</td>`
       + `<td ${TD}>${x.start.fcst != null ? pill(achSig(x.start.fcstVsRofo), pct(x.start.fcstVsRofo)) : '—'}</td>`
@@ -676,10 +622,10 @@
       + `<td ${TD}>${x.ST && x.ST.ap ? pill(impSig(x.ST.ap), impTxt(x.ST.ap)) : '—'}${x.ST && x.ST.rofo ? SMALL('RoFo ' + impTxt(x.ST.rofo)) : ''}</td></tr>`).join('');
     return transitionTag(T) + rTargetNext(T, t.start) + rWeek(R.ttl.C) + rProgressTransition(T, t) + rStock(t.ST, T.next.month) + rImpact(t.ST)
       + ROW('⑥', '지점별', '') + TABLE(`<th ${THL}>지점</th><th ${TH}>${T.next.month}월 FCST÷AP</th><th ${TH}>${T.next.month}월 FCST÷RoFo</th><th ${TH}>${T.prev.month}월 마감 전망</th><th ${TH}>${T.next.month}월 필요 속도</th><th ${TH}>${T.next.month}월 재고<br>(AP 일분)</th><th ${TH}>임팩트<br>(AP %p)</th>`, rows)
-      + `<div style="font-size:11px;color:#9ca3af;">ALSM은 별도 채널 — On TTL에 합산하지 않음</div>` + footer(R);
+      + footer(R);
   }
 
-  // 계산 결과 → 자동 카드 배열 (On TTL, 지점 5, ALSM)
+  // 계산 결과 → 자동 카드 배열 (On TTL, 지점 5)
   function cards(R) {
     const T = R.transition;
     const mk = (b, html, subtitle, t) => ({ kind: 'bw', auto: true, category: b.cat, subtitle, content: html,
@@ -689,12 +635,10 @@
     if (T) {
       const out = [mk(R.ttl, ttlTransitionHtml(R), `On TTL 위클리 — ${wk} (${T.prev.month}월 마감·${T.next.month}월 시작)`, { close: T.ttl.close, start: T.ttl.start })];
       T.branches.forEach((t, i) => out.push(mk(R.branches[i], branchTransitionHtml(R, t, R.branches[i]), `${t.label} 분석`, { close: t.close, start: t.start, B: t.B, S: t.S, ST: t.ST, E: t.E })));
-      if (R.alsm && T.alsm) out.push(mk(R.alsm, branchTransitionHtml(R, T.alsm, R.alsm), 'ALSM 분석 (합계 기준)', { close: T.alsm.close, start: T.alsm.start, E: T.alsm.E }));
       return out;
     }
     const out = [mk(R.ttl, ttlHtml(R), `On TTL 위클리 — ${wk}`)];
     R.branches.forEach(b => out.push(mk(b, branchHtml(R, b), `${b.label} 분석`)));
-    if (R.alsm) out.push(mk(R.alsm, branchHtml(R, R.alsm), 'ALSM 분석 (합계 기준)'));
     return out;
   }
 
